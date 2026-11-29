@@ -73,7 +73,14 @@ def cached_load(dataset_id: str, version: str):
 
 @st.cache_data(show_spinner=False)
 def cached_fleet(dataset_id: str, version: str):
-    return fleet_mod.fleet_losses(store.load_dataset(dataset_id))
+    """Результаты по сменам набора читаются из базы (таблица shift_results): они посчитаны при загрузке данных."""
+    return store.load_results(dataset_id)
+
+
+@st.cache_resource(ttl=86400, show_spinner=False)
+def monthly_maintenance() -> None:
+    """Раз в сутки проверяет, не пора ли очистить старые данные (сама очистка идёт не чаще раза в 30 дней)."""
+    store.run_monthly_purge()
 
 
 def md_escape(text: str) -> str:
@@ -217,6 +224,7 @@ with st.container(key="topbar"):
 
 # ------------------------------------------------------------------ данные и смена
 prepare_storage()
+monthly_maintenance()
 dsets = store.list_datasets()
 if dsets.empty:
     st.error("В базе нет ни одного набора данных. Положите CSV в папку data/ или загрузите файлы вкладкой «Данные».")
@@ -1199,6 +1207,16 @@ def sample_zip() -> bytes:
 def tab_data() -> None:
     head("Данные", "История станков хранится в базе данных. Загрузите файлы новых смен: они считаются теми же "
                    "формулами, что и базовая смена.")
+    # Расчёт смен выполняется один раз при загрузке и хранится в таблице shift_results; старые данные чистятся раз в месяц.
+    months = store.retention_months()
+    if months:
+        lp = store.last_purge()
+        st.caption("Результаты расчёта смен хранятся в базе и не пересчитываются при каждом открытии. "
+                   f"Загруженная история старше {months} мес. удаляется автоматически раз в месяц "
+                   "(встроенные наборы не трогаются). Последняя очистка: "
+                   f"{fmt_dt(datetime.fromisoformat(lp)) if lp else 'ещё не было'}.")
+    else:
+        st.caption("Автоудаление старых данных выключено.")
     report = st.session_state.get("upload_report")
     if report:
         st.success(f"Загружено: {report['shifts_added']} смен. Всего в наборе «{report['title']}»: "

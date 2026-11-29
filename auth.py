@@ -65,7 +65,8 @@ ACTION_TITLES = {
     "user_created": "Создал пользователя", "role_changed": "Изменил роль", "password_reset": "Сменил пароль",
     "profile_updated": "Обновил профиль", "password_changed": "Сменил свой пароль",
     "shift_assigned": "Назначил на смену", "shift_unassigned": "Снял со смены",
-    "data_uploaded": "Загрузил данные", "dataset_deleted": "Удалил набор данных", "machine_saved": "Изменил настройки станка",
+    "data_uploaded": "Загрузил данные",
+    "data_purged": "Автоочистка старых данных", "dataset_deleted": "Удалил набор данных", "machine_saved": "Изменил настройки станка",
 }
 
 

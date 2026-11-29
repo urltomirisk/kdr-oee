@@ -20,6 +20,7 @@ erDiagram
     hist_shifts ||--o{ hist_cycles : "machine_id + shift_id"
     hist_shifts ||--o{ hist_quality : "machine_id + shift_id"
     hist_shifts ||--o{ hist_planned_breaks : "machine_id + shift_id"
+    hist_shifts ||--o| shift_results : "dataset_id + machine_id + shift_id"
     hist_states ||--o| decisions : "stop_id = record_id"
     machines ||--o{ hist_shifts : "machine_id"
     users ||--o{ decisions : "by_user"
@@ -43,6 +44,8 @@ erDiagram
 | `datasets` | `id` (PK), `title`, `shifts`, `machines`, `date_from`, `date_to`, `builtin`, `uploaded_by`, `created_ts`, `updated_ts` | реестр наборов истории станков |
 | `machines` | `machine_id` (PK), `product`, `unit_price`, `shifts_per_day`, `days_per_week`, `updated_by`, `updated_ts` | цена изделия и режим работы каждого станка (пусто: значения по умолчанию 500 тг, 3 смены, 7 дней) |
 | `decisions` | `dataset_id`, `machine_id`, `shift_id`, `stop_id` (вместе PK), `category`, `ai_category`, `status`, `detail`, `by_user`, `by_name`, `by_role`, `ts` | причина остановки: выбор человека и подсказка ИИ |
+| `shift_results` | `dataset_id`, `machine_id`, `shift_id` (вместе PK), `product`, `start`, `oee`, `complete`, `pcs_stops`, `pcs_speed`, `pcs_quality`, `good`, `target`, `computed_ts` | готовый расчёт каждой смены: считается один раз при загрузке, потом только читается; PK не даёт завести дубликат |
+| `maintenance` | `key` (PK), `value` | служебные отметки; `last_purge` — когда последний раз работала автоочистка |
 
 ## История станков (store.py, данные из CSV)
 
@@ -61,6 +64,12 @@ erDiagram
 
 Ключ данных: пара `(machine_id, shift_id)` внутри набора `dataset_id`. Остановка = интервал `STOP` из `hist_states`;
 её `record_id` служит `stop_id` в `decisions`. Сообщение и заметка привязываются к остановке по пересечению времени (`stops.py`).
+
+## Расчёт один раз, без дублей, автоочистка
+
+- **Один раз.** При загрузке данных (`store.import_data`) для каждой смены считается OEE и потери, результат пишется в `shift_results`. Сводка по станкам и списки смен читают готовые строки, а не пересчитывают всё при каждом открытии. Экран конкретной смены берёт минутные данные из `hist_*`: ему нужны интервалы, а не итоги.
+- **Без дублей.** Ключ `(dataset_id, machine_id, shift_id)` в `shift_results` и `decisions`; при повторной загрузке тех же смен старые строки во всех таблицах удаляются и вставляются заново, при замене набора удаляется весь набор.
+- **Автоочистка.** Раз в 30 дней (проверка при запуске и раз в сутки, `store.run_monthly_purge`) удаляются смены загруженных наборов старше срока хранения (по умолчанию 12 месяцев, переменная `KDR_RETENTION_MONTHS`, `0` выключает) вместе с расчётами и причинами, пустые наборы и записи журнала старше срока. Встроенные наборы из `data/` не трогаются. Очистка записывается в журнал действий.
 
 ## Откуда берутся метрики
 

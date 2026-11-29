@@ -123,3 +123,59 @@ def test_fleet_uses_own_price_per_machine(db):
     only = fleet.fleet_summary(losses[losses["shift_id"] == "S01"], store.list_machines()).set_index("Станок")
     assert only.loc["TPA-01", "Потери за смену, шт"] == pytest.approx(432.0, abs=1.0)
     assert only.loc["TPA-01", "Смена"] == pytest.approx(432.0 * 500, rel=1e-3)
+
+
+# ---------------------------------------------------------------- результаты расчёта и автоочистка
+def _two_sets(tmp_path, monkeypatch):
+    monkeypatch.setenv("KDR_DB_PATH", str(tmp_path / "t.db"))
+    store.init_store()
+    store.import_folder(DATA / "basic", "basic", "Базовый", by="t", builtin=True)
+    store.import_folder(DATA / "unseen", "up", "Загруженный", by="t")
+
+
+def test_results_saved_once_without_duplicates(tmp_path, monkeypatch):
+    _two_sets(tmp_path, monkeypatch)
+    r1 = store.load_results("basic")
+    assert len(r1) == 1 and round(float(r1.iloc[0]["oee"]) * 100, 6) == 76.0
+    store.import_folder(DATA / "unseen", "up", "Загруженный", by="t", mode="append")     # повторная загрузка
+    store.import_folder(DATA / "unseen", "up", "Загруженный", by="t", mode="append")
+    up = store.load_results("up")
+    assert len(up) == len(set(zip(up.machine_id, up.shift_id))) == 2        # S11 и S12, без дублей
+
+
+def test_results_backfill_for_old_dataset(tmp_path, monkeypatch):
+    _two_sets(tmp_path, monkeypatch)
+    import auth
+    from contextlib import closing
+    with closing(auth._conn()) as c:
+        c.execute("DELETE FROM shift_results WHERE dataset_id='basic'")
+        c.commit()
+    assert len(store.load_results("basic")) == 1                          # посчитано заново и сохранено
+    with closing(auth._conn()) as c:
+        assert c.execute("SELECT COUNT(*) FROM shift_results WHERE dataset_id='basic'").fetchone()[0] == 1
+
+
+def test_purge_removes_only_old_uploaded_data(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from config import LOCAL_TZ
+    _two_sets(tmp_path, monkeypatch)
+    soon = datetime(2026, 11, 29, tzinfo=LOCAL_TZ)
+    assert store.purge_old(months=12, now=soon) == {"shifts": 0, "datasets": 0, "audit": 0}      # свежие данные целы
+    late = soon + timedelta(days=30 * 14)
+    res = store.purge_old(months=12, now=late)
+    assert res["shifts"] == 2 and res["datasets"] == 1                        # загруженный набор удалён целиком
+    left = store.list_datasets()
+    assert list(left["id"]) == ["basic"]                                      # встроенный остался
+    assert len(store.load_results("basic")) == 1
+
+
+def test_monthly_purge_runs_once_per_30_days(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from config import LOCAL_TZ
+    _two_sets(tmp_path, monkeypatch)
+    t0 = datetime(2026, 11, 29, tzinfo=LOCAL_TZ)
+    assert store.run_monthly_purge(now=t0) is not None                       # первый запуск
+    assert store.run_monthly_purge(now=t0 + timedelta(days=10)) is None      # рано
+    assert store.run_monthly_purge(now=t0 + timedelta(days=31)) is not None  # прошёл месяц
+    monkeypatch.setenv("KDR_RETENTION_MONTHS", "0")
+    assert store.purge_old(now=t0 + timedelta(days=900)) == {"shifts": 0, "datasets": 0, "audit": 0}   # выключено

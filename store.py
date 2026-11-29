@@ -13,9 +13,11 @@ SQLite заменяется на PostgreSQL заменой функции под
 """
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -24,6 +26,7 @@ import pandas as pd
 import auth
 from config import LOCAL_TZ
 from data_loader import SPECS, DataLoadError, ShiftData, load_data
+from fleet import fleet_losses
 
 TABLES = list(SPECS)                      # shifts, states, quality, messages, notes, cycles, planned_breaks
 DEFAULT_PRICE = 500.0
@@ -62,6 +65,14 @@ def init_store() -> None:
             stop_id TEXT NOT NULL, category TEXT NOT NULL, ai_category TEXT, status TEXT, detail TEXT DEFAULT '',
             by_user TEXT DEFAULT '', by_name TEXT DEFAULT '', by_role TEXT DEFAULT '', ts TEXT,
             PRIMARY KEY(dataset_id, machine_id, shift_id, stop_id));
+        -- Calculated shift results: computed once on import, afterwards only read.
+        -- The (dataset, machine, shift) key prevents duplicates: re-import replaces the row.
+        CREATE TABLE IF NOT EXISTS shift_results(
+            dataset_id TEXT NOT NULL, machine_id TEXT NOT NULL, shift_id TEXT NOT NULL, product TEXT, start TEXT,
+            oee REAL, complete INTEGER, pcs_stops REAL, pcs_speed REAL, pcs_quality REAL, good REAL, target REAL,
+            computed_ts TEXT, PRIMARY KEY(dataset_id, machine_id, shift_id));
+        -- Service marks (e.g. when the last automatic purge ran).
+        CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT);
         """)
         c.commit()
     _INITED.add(key)
@@ -135,6 +146,7 @@ def import_data(data: ShiftData, dataset_id: str, title: str, by: str = "", mode
                 if exists:
                     _ensure_columns(c, tbl, list(df.columns))
                 df.to_sql(tbl, c, if_exists="append", index=False)
+            _save_results(c, dataset_id, fleet_losses(data), pairs)
             now = auth.now_iso()
             cur = c.execute("SELECT COUNT(*) FROM hist_shifts WHERE dataset_id=?", (dataset_id,)).fetchone()[0]
             allsh = pd.read_sql_query("SELECT machine_id, start FROM hist_shifts WHERE dataset_id=?", c,
@@ -189,8 +201,142 @@ def delete_dataset(dataset_id: str) -> None:
             if _table_exists(c, f"hist_{name}"):
                 c.execute(f'DELETE FROM "hist_{name}" WHERE dataset_id=?', (dataset_id,))
         c.execute("DELETE FROM decisions WHERE dataset_id=?", (dataset_id,))
+        c.execute("DELETE FROM shift_results WHERE dataset_id=?", (dataset_id,))
         c.execute("DELETE FROM datasets WHERE id=?", (dataset_id,))
         c.commit()
+
+
+# ------------------------------------------------------------------ готовые результаты расчёта
+RESULT_COLUMNS = ["machine_id", "shift_id", "product", "start", "oee", "complete", "stops", "speed", "quality",
+                  "good", "target"]
+
+
+def _save_results(c, dataset_id: str, losses: pd.DataFrame, pairs) -> None:
+    """Записывает результаты расчёта смен. Старые строки тех же смен удаляются: дубликатов не бывает."""
+    c.executemany("DELETE FROM shift_results WHERE dataset_id=? AND machine_id=? AND shift_id=?",
+                  [(dataset_id, m, s) for m, s in pairs])
+    now = auth.now_iso()
+    rows = []
+    for r in losses.itertuples(index=False):
+        f = lambda v: None if pd.isna(v) else float(v)          # noqa: E731  (None вместо NaN)
+        rows.append((dataset_id, r.machine_id, r.shift_id, r.product,
+                     r.start.isoformat() if pd.notna(r.start) else None, f(r.oee), int(bool(r.complete)),
+                     f(r.stops), f(r.speed), f(r.quality), f(r.good), f(r.target), now))
+    c.executemany("INSERT OR REPLACE INTO shift_results(dataset_id,machine_id,shift_id,product,start,oee,complete,"
+                  "pcs_stops,pcs_speed,pcs_quality,good,target,computed_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+
+
+def load_results(dataset_id: str) -> pd.DataFrame:
+    """Готовые результаты по сменам набора (формат fleet.fleet_losses). Читаются из базы, а не пересчитываются.
+
+    Если в базе их ещё нет (набор загружен старой версией), один раз считаются и сохраняются.
+    """
+    def _read() -> pd.DataFrame:
+        with closing(_conn()) as c:
+            return pd.read_sql_query(
+                "SELECT machine_id, shift_id, product, start, oee, complete, pcs_stops AS stops, pcs_speed AS speed, "
+                "pcs_quality AS quality, good, target FROM shift_results WHERE dataset_id=? ORDER BY start",
+                c, params=(dataset_id,))
+    df = _read()
+    if df.empty:
+        data = load_dataset(dataset_id)
+        shifts = data["shifts"]
+        with closing(_conn()) as c:
+            _save_results(c, dataset_id, fleet_losses(data), list(zip(shifts["machine_id"], shifts["shift_id"])))
+            c.commit()
+        df = _read()
+    df["start"] = pd.to_datetime(df["start"], utc=True).dt.tz_convert(LOCAL_TZ)
+    df["complete"] = df["complete"].astype(bool)
+    return df[RESULT_COLUMNS].reset_index(drop=True)
+
+
+# ------------------------------------------------------------------ автоочистка старых данных
+DEFAULT_RETENTION_MONTHS = 12
+PURGE_EVERY_DAYS = 30
+
+
+def retention_months() -> int:
+    """Сколько месяцев хранить загруженную историю (0 — не удалять). Меняется переменной KDR_RETENTION_MONTHS."""
+    try:
+        return max(0, int(os.getenv("KDR_RETENTION_MONTHS", DEFAULT_RETENTION_MONTHS)))
+    except ValueError:
+        return DEFAULT_RETENTION_MONTHS
+
+
+def purge_old(months: Optional[int] = None, now: Optional[datetime] = None) -> dict:
+    """Удаляет смены старше срока хранения (вместе с расчётами и причинами) и старые записи журнала.
+
+    Встроенные наборы (data/) не трогаются. Наборы, в которых не осталось смен, удаляются.
+    """
+    months = retention_months() if months is None else months
+    result = {"shifts": 0, "datasets": 0, "audit": 0}
+    if months <= 0:
+        return result
+    now = now or datetime.now(LOCAL_TZ)
+    limit = now - timedelta(days=30 * months)
+    with closing(_conn()) as c:
+        try:
+            for d in c.execute("SELECT id FROM datasets WHERE builtin=0").fetchall():
+                ds = d["id"]
+                sh = pd.read_sql_query("SELECT machine_id, shift_id, start FROM hist_shifts WHERE dataset_id=?", c,
+                                       params=(ds,))
+                if sh.empty:
+                    continue
+                old = sh[pd.to_datetime(sh["start"], utc=True).dt.tz_convert(LOCAL_TZ) < limit]
+                if old.empty:
+                    continue
+                pairs = list(zip(old["machine_id"], old["shift_id"]))
+                for name in TABLES:
+                    if _table_exists(c, f"hist_{name}"):
+                        c.executemany(f'DELETE FROM "hist_{name}" WHERE dataset_id=? AND machine_id=? AND shift_id=?',
+                                      [(ds, m, s) for m, s in pairs])
+                for tbl in ("decisions", "shift_results"):
+                    c.executemany(f"DELETE FROM {tbl} WHERE dataset_id=? AND machine_id=? AND shift_id=?",
+                                  [(ds, m, s) for m, s in pairs])
+                result["shifts"] += len(pairs)
+                left = pd.read_sql_query("SELECT machine_id, start FROM hist_shifts WHERE dataset_id=?", c, params=(ds,))
+                if left.empty:
+                    c.execute("DELETE FROM datasets WHERE id=?", (ds,))
+                    result["datasets"] += 1
+                else:
+                    st_ = pd.to_datetime(left["start"], utc=True).dt.tz_convert(LOCAL_TZ)
+                    c.execute("UPDATE datasets SET shifts=?, machines=?, date_from=?, date_to=?, updated_ts=? WHERE id=?",
+                              (len(left), ", ".join(sorted(set(left["machine_id"]))), st_.min().strftime("%d.%m.%Y"),
+                               st_.max().strftime("%d.%m.%Y"), auth.now_iso(), ds))
+            cur = c.execute("DELETE FROM audit WHERE ts < ?", (limit.isoformat(timespec="seconds"),))
+            result["audit"] = cur.rowcount
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+    return result
+
+
+def run_monthly_purge(now: Optional[datetime] = None) -> Optional[dict]:
+    """Запускает автоочистку, если с прошлой прошло 30 дней (или её ещё не было). Иначе ничего не делает."""
+    now = now or datetime.now(LOCAL_TZ)
+    with closing(_conn()) as c:
+        r = c.execute("SELECT value FROM maintenance WHERE key='last_purge'").fetchone()
+    if r:
+        try:
+            if now - datetime.fromisoformat(r["value"]) < timedelta(days=PURGE_EVERY_DAYS):
+                return None
+        except ValueError:
+            pass
+    res = purge_old(now=now)
+    with closing(_conn()) as c:
+        c.execute("INSERT OR REPLACE INTO maintenance(key, value) VALUES('last_purge', ?)", (now.isoformat(timespec="seconds"),))
+        c.commit()
+    if res["shifts"] or res["audit"]:
+        auth.log_action(None, "data_purged", details=res)
+    return res
+
+
+def last_purge() -> str:
+    """Дата последней автоочистки (ISO) или пустая строка."""
+    with closing(_conn()) as c:
+        r = c.execute("SELECT value FROM maintenance WHERE key='last_purge'").fetchone()
+    return r["value"] if r else ""
 
 
 def load_dataset(dataset_id: str) -> ShiftData:
