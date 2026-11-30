@@ -191,6 +191,10 @@ def login_screen() -> None:
 
 
 user = st.session_state.get("user")
+if not user and auth_mod.demo_mode():
+    # Демо-режим (для жюри): сразу открываем приложение под ролью мастера; роль переключается в меню.
+    # Для пилота KDR_DEMO_MODE=0: тогда показывается обычный вход по логину и паролю.
+    user = st.session_state["user"] = auth_mod.demo_user("master")
 if not user:
     login_screen()
 
@@ -204,20 +208,34 @@ with st.container(key="topbar"):
     with c_menu.popover("Меню", icon=":material/menu:"):
         st.markdown(f"**{user['full_name']}**")
         st.caption(f"{role_title(user)} · логин {user['username']}")
+        if auth_mod.demo_mode():
+            # Переключатель ролей для показа: у каждой роли свои права (какие вкладки и действия доступны).
+            roles = list(ROLES)
+            new_role = st.radio("Роль (демо-режим)", roles, index=roles.index(user["role"]),
+                                format_func=ROLES.get, key="demo_role")
+            if new_role != user["role"]:
+                st.session_state["user"] = auth_mod.demo_user(new_role)
+                st.rerun()
+            st.caption("Демо-режим: вход без пароля. Для пилота включается вход по логину и паролю.")
         lang_switch(st, "lang_menu")
         st.caption("Казахский перевод выполнен через переводчик. Объяснения ИИ и сообщения станков остаются на русском.")
         has_key = bool(os.getenv("OPENAI_API_KEY"))
         mode_override = None
-        if has_key and can(user, "ai_mode"):
-            pick = st.radio("Как определять причину", ["Языковая модель (облако)", "Только правила"])
-            mode_override = "openai" if pick.startswith("Языковая") else "mock"
+        if can(user, "ai_mode"):
+            options = {"Обученная модель + правила": "ml", "Только правила": "mock"}
+            if has_key:
+                options = {"Языковая модель (облако)": "openai", **options}
+            default = list(options.values()).index(current_mode()) if current_mode() in options.values() else 0
+            pick = st.radio("Как определять причину", list(options), index=default)
+            mode_override = options[pick]
         engine_now = mode_override or current_mode()
-        st.caption("ИИ: " + ("языковая модель" if engine_now == "openai"
-                             else "встроенные правила (работают без интернета)"))
+        st.caption("ИИ: " + {"openai": "языковая модель",
+                             "ml": "обученный классификатор текста и правила (работают без интернета)"}.get(
+                                 engine_now, "встроенные правила (работают без интернета)"))
         reset_clicked = can(user, "reset_demo") and st.button("Сбросить причины этой смены",
                                                               help="Для повторной демонстрации.")
         st.caption("Тема оформления: меню Streamlit (три точки справа вверху) → Settings → Theme.")
-        if st.button("Выйти", key="logout"):
+        if not auth_mod.demo_mode() and st.button("Выйти", key="logout"):
             log_action(user, "logout")
             st.session_state.clear()
             st.rerun()
@@ -371,7 +389,8 @@ def ai_box(a: AIResult) -> None:
         st.warning(a.explanation)
     else:
         st.success(f"Вероятная причина — **{a.category}**. {a.explanation}")
-    st.caption("Подсказка ИИ: " + ("языковая модель" if a.engine == "openai" else "встроенные правила")
+    st.caption("Подсказка ИИ: " + {"openai": "языковая модель", "ml": "обученный классификатор текста и правила"}.get(
+        a.engine.split(" ")[0], "встроенные правила")
                + (" (облако недоступно, использованы правила)" if "откат" in a.engine else ""))
 
 

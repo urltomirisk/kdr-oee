@@ -28,7 +28,8 @@ def _run(user=MASTER):
     return at.run()
 
 
-def test_login_screen_without_user():
+def test_login_screen_without_user(monkeypatch):
+    monkeypatch.setenv("KDR_DEMO_MODE", "0")          # режим пилота: нужен вход по паролю
     at = _run(user=None)
     assert not at.exception, [e.value for e in at.exception]
     assert any(b.label == "Войти" for b in at.get("form_submit_button")) or at.text_input
@@ -91,3 +92,16 @@ def test_manager_is_read_only(monkeypatch):
     assert not at.exception, [e.value for e in at.exception]
     assert not [b for b in at.button if b.label in ("Подтвердить причину", "Сохранить причину")]
     assert at.tabs[0].label == "Отчёт"
+
+
+def test_demo_mode_opens_without_login_and_switches_roles(monkeypatch):
+    monkeypatch.setenv("KDR_DEMO_MODE", "1")
+    monkeypatch.setenv("AI_MODE", "mock")
+    at = _run(user=None)                              # без входа: сразу приложение под ролью мастера
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["user"]["role"] == "master"
+    roles = [r for r in at.radio if r.key == "demo_role"]
+    assert roles, "нет переключателя ролей"
+    roles[0].set_value("operator").run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["user"]["role"] == "operator"

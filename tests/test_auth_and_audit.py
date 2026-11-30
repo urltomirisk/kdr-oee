@@ -74,3 +74,18 @@ def test_audit_log_and_export(db):
     df = auth.list_audit("S01")
     assert len(df) == 1 and df.iloc[0]["Кто"] == "Иванов Александр" and "нет света" in df.iloc[0]["Подробности"]
     assert len(auth.list_audit()) == 2
+
+
+def test_demo_mode_switch_and_users_per_role(monkeypatch):
+    monkeypatch.delenv("KDR_DEMO_MODE", raising=False)
+    assert auth.demo_mode() is True                    # по умолчанию включён
+    monkeypatch.setenv("KDR_DEMO_MODE", "0")
+    assert auth.demo_mode() is False
+    monkeypatch.setenv("KDR_DEMO_MODE", "1")
+    auth.init_db()
+    for role in auth.ROLES:
+        u = auth.demo_user(role)
+        assert u["role"] == role and u["username"]
+    assert auth.can(auth.demo_user("admin"), "manage_users") and not auth.can(auth.demo_user("master"), "manage_users")
+    with pytest.raises(auth.AuthError):
+        auth.demo_user("hacker")

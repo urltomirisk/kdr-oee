@@ -169,6 +169,24 @@ def authenticate(username: str, password: str) -> Optional[dict]:
     return None
 
 
+def demo_mode() -> bool:
+    """Демо-режим: вход без пароля и переключатель ролей (для жюри и показа). По умолчанию включён.
+    Для пилота задайте KDR_DEMO_MODE=0: тогда нужен вход по логину и паролю."""
+    return os.getenv("KDR_DEMO_MODE", "1").strip().lower() not in ("0", "false", "no", "нет")
+
+
+def demo_user(role: str) -> dict:
+    """Пользователь для демо-режима: демонстрационная учётная запись нужной роли (без проверки пароля)."""
+    for username, full_name, r, _pw, position in DEMO_USERS:
+        if r == role:
+            with closing(_conn()) as c:
+                row = c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if row:
+                return _public(row)
+            return {"username": username, "full_name": full_name, "role": r, "position": position, "phone": ""}
+    raise AuthError("Неизвестная роль.")
+
+
 def list_users() -> List[dict]:
     with closing(_conn()) as c:
         rows = c.execute("SELECT * FROM users ORDER BY created, username").fetchall()

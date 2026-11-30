@@ -1,82 +1,87 @@
 #!/usr/bin/env bash
-# Установка «Разбор смены» на Ubuntu 24.04 (Oracle Cloud Free): Python, служба systemd, Caddy с HTTPS.
-# Запуск из папки проекта:  bash deploy/setup.sh kdr-oee.duckdns.org
+# Установка «Разбор смены» на Ubuntu (Oracle Cloud Free). Запуск из папки deploy:
+#   sudo bash setup.sh kdr-oee.duckdns.org
 set -euo pipefail
-
-DOMAIN="${1:-}"
-if [ -z "$DOMAIN" ]; then
-  echo "Укажите адрес сайта, например: bash deploy/setup.sh kdr-oee.duckdns.org"; exit 1
-fi
+DOMAIN="${1:?Укажите адрес сайта, например: sudo bash setup.sh kdr-oee.duckdns.org}"
+APP_USER="${SUDO_USER:-ubuntu}"
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-RUN_USER="$(whoami)"
 
-echo "== 1/6 Пакеты"
-sudo apt-get update -y
-sudo apt-get install -y python3-venv python3-pip curl gpg debian-keyring debian-archive-keyring apt-transport-https unzip
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent
-
-echo "== 2/6 Python-окружение"
-cd "$APP_DIR"
-python3 -m venv .venv
-.venv/bin/pip install --upgrade pip
-.venv/bin/pip install -r requirements.txt
-
-echo "== 3/6 Файл с секретами (.env)"
-if [ ! -f .env ]; then
-  ADMIN_PW="$(python3 -c 'import secrets;print(secrets.token_urlsafe(9))')"
-  cat > .env <<ENV
-AI_MODE=auto
-# OPENAI_API_KEY=вставьте_ключ_если_есть
-# OPENAI_MODEL=gpt-4o-mini
-KDR_ADMIN_PASSWORD=$ADMIN_PW
-ENV
-  chmod 600 .env
-  echo "Пароль администратора сохранён в $APP_DIR/.env (строка KDR_ADMIN_PASSWORD)"
+echo "== Пакеты"
+apt-get update -y
+apt-get install -y python3-venv python3-pip unzip curl debian-keyring debian-archive-keyring apt-transport-https iptables-persistent
+if ! command -v caddy >/dev/null; then
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -y && apt-get install -y caddy
 fi
 
-echo "== 4/6 Служба systemd"
-sudo tee /etc/systemd/system/kdr-oee.service >/dev/null <<UNIT
+echo "== Порты 80 и 443 в системном файрволе Ubuntu"
+for p in 80 443; do
+  iptables -C INPUT -p tcp --dport $p -j ACCEPT 2>/dev/null || iptables -I INPUT 5 -p tcp --dport $p -j ACCEPT
+done
+netfilter-persistent save
+
+echo "== Python-окружение"
+sudo -u "$APP_USER" python3 -m venv "$APP_DIR/.venv"
+sudo -u "$APP_USER" "$APP_DIR/.venv/bin/pip" install --upgrade pip
+sudo -u "$APP_USER" "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"
+sudo -u "$APP_USER" "$APP_DIR/.venv/bin/python" "$APP_DIR/oee_calc.py" | tail -3
+
+echo "== Служба приложения"
+cat > /etc/systemd/system/kdr-oee.service <<UNIT
 [Unit]
-Description=Razbor smeny (Streamlit)
+Description=Razbor smeny (KDR OEE)
 After=network.target
 
 [Service]
-User=$RUN_USER
+User=$APP_USER
 WorkingDirectory=$APP_DIR
 EnvironmentFile=-$APP_DIR/.env
-ExecStart=$APP_DIR/.venv/bin/streamlit run app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true --browser.gatherUsageStats false
+ExecStart=$APP_DIR/.venv/bin/streamlit run app.py --server.port 8501 --server.address 127.0.0.1 --server.headless true --browser.gatherUsageStats false
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo systemctl daemon-reload
-sudo systemctl enable --now kdr-oee
-sudo systemctl restart kdr-oee
+systemctl daemon-reload
+systemctl enable --now kdr-oee
 
-echo "== 5/6 Брандмауэр Ubuntu (порты 80 и 443)"
-for p in 80 443; do
-  sudo iptables -C INPUT -p tcp --dport "$p" -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 1 -p tcp --dport "$p" -j ACCEPT
-done
-sudo netfilter-persistent save
+echo "== Приём данных по сети (ключ в .env, служба kdr-ingest)"
+touch "$APP_DIR/.env"
+grep -q '^KDR_INGEST_KEY=' "$APP_DIR/.env" || echo "KDR_INGEST_KEY=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$APP_DIR/.env"
+cat > /etc/systemd/system/kdr-ingest.service <<UNIT
+[Unit]
+Description=Priem dannyh so stankov (KDR OEE)
+After=network.target
 
-echo "== 6/6 Caddy (HTTPS)"
-if ! command -v caddy >/dev/null; then
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
-  sudo apt-get update -y
-  sudo apt-get install -y caddy
-fi
-sudo tee /etc/caddy/Caddyfile >/dev/null <<CADDY
+[Service]
+User=$APP_USER
+WorkingDirectory=$APP_DIR
+EnvironmentFile=-$APP_DIR/.env
+ExecStart=$APP_DIR/.venv/bin/python ingest_api.py --host 127.0.0.1 --port 8502
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now kdr-ingest
+
+echo "== HTTPS (Caddy) для $DOMAIN"
+cat > /etc/caddy/Caddyfile <<CADDY
 $DOMAIN {
     encode gzip
-    reverse_proxy 127.0.0.1:8501
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8502
+    }
+    handle {
+        reverse_proxy 127.0.0.1:8501
+    }
 }
 CADDY
-sudo systemctl restart caddy
-
+systemctl restart caddy
 echo
-echo "Готово. Откройте https://$DOMAIN (сертификат выпускается до минуты)."
-echo "Логи приложения:  sudo journalctl -u kdr-oee -f"
-echo "Логи Caddy:       sudo journalctl -u caddy -f"
+echo "Готово. Откройте https://$DOMAIN (сертификат появится за 10-60 секунд)."
+echo "Логи приложения: sudo journalctl -u kdr-oee -f"

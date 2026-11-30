@@ -6,10 +6,12 @@
      "conflict": true | false}
 
 Режимы (AI_MODE в .env):
-    mock    — правила и словари, работает без интернета и ключа;
+    mock    — только правила и словари, без интернета и ключа;
+    ml      — правила + обученный классификатор текста (textmodel.py): модель подключается там, где правила
+              не нашли причину (другие формулировки, опечатки); работает локально, без ключа;
     openai  — языковая модель (OpenAI или совместимая: Ollama, vLLM...);
-    auto    — openai, если есть OPENAI_API_KEY, иначе mock.
-Любая ошибка облака → автоматический откат на mock. Ключ хранится только в .env.
+    auto    — openai, если есть OPENAI_API_KEY, иначе ml (если установлен scikit-learn), иначе mock.
+Любая ошибка облака → автоматический откат на ml/mock. Ключ хранится только в .env.
 
 В интерфейсе остановка с conflict=true показывается как «на уточнение»:
 мастера просят выбрать причину самому (см. effective_category).
@@ -99,23 +101,46 @@ def _guess(text: str) -> Tuple[Optional[str], List[str]]:
     return None, []
 
 
+def _guess_text(text: str, use_ml: bool) -> Tuple[Optional[str], List[str]]:
+    """Сначала правила; если они причины не нашли и включён ml, спрашиваем обученный классификатор текста."""
+    cat, why = _guess(text)
+    if cat or not use_ml:
+        return cat, why
+    text = (text or "").strip()
+    if not text or _GENERIC_MSG_RE.match(text) or _UNKNOWN_RE.search(text):
+        return None, []
+    import textmodel
+    pred = textmodel.predict(text)
+    if pred and pred[0] in CATEGORIES:
+        return pred[0], [f"классификатор текста, уверенность {pred[1]:.0%}"]
+    return None, []
+
+
 @dataclass
 class AIResult:
     category: str
     explanation: str
     conflict: bool
-    engine: str = "mock"          # mock | openai | mock (откат)
+    engine: str = "mock"          # mock | ml | openai | mock (откат)
 
     def to_json(self) -> str:
         return json.dumps({"category": self.category, "explanation": self.explanation,
                            "conflict": self.conflict}, ensure_ascii=False)
 
 
-def classify_mock(message: str, note: str) -> AIResult:
-    """Правила: сначала смотрим каждую запись отдельно, потом сверяем."""
+def classify_mock(message: str, note: str, use_ml: bool = False) -> AIResult:
+    """Правила (и при use_ml обученный классификатор там, где правила молчат): сначала смотрим каждую запись
+    отдельно, потом сверяем."""
+    res = _reconcile(message, note, use_ml)
+    if use_ml and "классификатор текста" in res.explanation:
+        res.engine = "ml"
+    return res
+
+
+def _reconcile(message: str, note: str, use_ml: bool) -> AIResult:
     msg, note = (message or "").strip(), (note or "").strip()
-    cm, why_m = _guess(msg)
-    cn, why_n = (None, []) if _UNKNOWN_RE.search(note) else _guess(note)
+    cm, why_m = _guess_text(msg, use_ml)
+    cn, why_n = (None, []) if _UNKNOWN_RE.search(note) else _guess_text(note, use_ml)
     note_says_unknown = bool(note) and bool(_UNKNOWN_RE.search(note))
 
     def quote(label: str, text: str) -> str:
@@ -201,11 +226,23 @@ def classify_llm(message: str, note: str) -> AIResult:
     return _parse_llm_json(resp.choices[0].message.content or "")
 
 
+def _ml_ready() -> bool:
+    try:
+        import textmodel
+        return textmodel.available()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def current_mode() -> str:
     mode = os.getenv("AI_MODE", "auto").strip().lower()
     if mode == "auto":
-        return "openai" if os.getenv("OPENAI_API_KEY") else "mock"
-    return mode if mode in ("mock", "openai") else "mock"
+        if os.getenv("OPENAI_API_KEY"):
+            return "openai"
+        return "ml" if _ml_ready() else "mock"
+    if mode == "ml" and not _ml_ready():
+        return "mock"
+    return mode if mode in ("mock", "ml", "openai") else "mock"
 
 
 @lru_cache(maxsize=512)
@@ -215,7 +252,7 @@ def _classify_cached(message: str, note: str, mode: str) -> AIResult:
     if mode == "openai":
         try:
             llm = classify_llm(message, note)
-            rules = classify_mock(message, note)
+            rules = classify_mock(message, note, use_ml=_ml_ready())
             # страховка: правила увидели противоречие, а модель нет — доверяем осторожности
             if rules.conflict and not llm.conflict:
                 return AIResult(llm.category, llm.explanation + " (Правила проверки видят возможное противоречие — "
@@ -223,10 +260,10 @@ def _classify_cached(message: str, note: str, mode: str) -> AIResult:
             return llm
         except Exception as exc:  # noqa: BLE001 — сеть, ключ, лимиты, плохой JSON
             log.warning("Облачная модель недоступна (%s) — используем правила.", exc)
-            res = classify_mock(message, note)
+            res = classify_mock(message, note, use_ml=_ml_ready())
             res.engine = "mock (откат)"
             return res
-    return classify_mock(message, note)
+    return classify_mock(message, note, use_ml=(mode == "ml" and _ml_ready()))
 
 
 def classify(message: str, note: str, mode: Optional[str] = None) -> AIResult:
