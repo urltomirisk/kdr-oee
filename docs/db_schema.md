@@ -42,9 +42,9 @@ erDiagram
 | Таблица | Поля | Назначение |
 |---|---|---|
 | `datasets` | `id` (PK), `title`, `shifts`, `machines`, `date_from`, `date_to`, `builtin`, `uploaded_by`, `created_ts`, `updated_ts` | реестр наборов истории станков |
-| `machines` | `machine_id` (PK), `product`, `unit_price`, `shifts_per_day`, `days_per_week`, `updated_by`, `updated_ts` | цена изделия и режим работы каждого станка (пусто: значения по умолчанию 500 тг, 3 смены, 7 дней) |
+| `machines` | `machine_id` (PK), `product`, `unit_price`, `shifts_per_day`, `days_per_week`, `interface`, `updated_by`, `updated_ts` | цена изделия, режим работы и способ подключения (`interface`: OPC UA, EUROMAP 77, Modbus TCP, файлы CSV, другое; по умолчанию «не указано») каждого станка (пусто: значения по умолчанию 500 тг, 3 смены, 7 дней) |
 | `decisions` | `dataset_id`, `machine_id`, `shift_id`, `stop_id` (вместе PK), `category`, `ai_category`, `status`, `detail`, `by_user`, `by_name`, `by_role`, `ts` | причина остановки: выбор человека и подсказка ИИ |
-| `shift_results` | `dataset_id`, `machine_id`, `shift_id` (вместе PK), `product`, `start`, `oee`, `complete`, `pcs_stops`, `pcs_speed`, `pcs_quality`, `good`, `target`, `computed_ts` | готовый расчёт каждой смены: считается один раз при загрузке, потом только читается; PK не даёт завести дубликат |
+| `shift_results` | `dataset_id`, `machine_id`, `shift_id` (вместе PK), `product`, `start`, `oee`, `complete`, `pcs_stops`, `pcs_speed`, `pcs_quality`, `good`, `target`, `availability`, `performance`, `quality_rate`, `computed_ts` | готовый расчёт каждой смены: считается один раз при загрузке, потом только читается; PK не даёт завести дубликат |
 | `maintenance` | `key` (PK), `value` | служебные отметки; `last_purge` — когда последний раз работала автоочистка |
 
 ## История станков (store.py, данные из CSV)

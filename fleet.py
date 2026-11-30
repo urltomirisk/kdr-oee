@@ -35,9 +35,11 @@ def fleet_losses(data: ShiftData) -> pd.DataFrame:
         rows.append({"machine_id": m, "shift_id": s, "product": res.product, "start": st, "oee": res.oee,
                      "complete": loss is not None, "stops": loss["stops"] if loss else None,
                      "speed": loss["speed"] if loss else None, "quality": loss["quality"] if loss else None,
-                     "good": res.good, "target": res.target_good})
+                     "good": res.good, "target": res.target_good, "availability": res.availability,
+                     "performance": res.performance, "quality_rate": res.quality})
     return pd.DataFrame(rows, columns=["machine_id", "shift_id", "product", "start", "oee", "complete", "stops",
-                                       "speed", "quality", "good", "target"])
+                                       "speed", "quality", "good", "target", "availability", "performance",
+                                       "quality_rate"])
 
 
 def fleet_summary(losses: pd.DataFrame, machines: pd.DataFrame) -> Optional[pd.DataFrame]:
@@ -69,3 +71,27 @@ def fleet_summary(losses: pd.DataFrame, machines: pd.DataFrame) -> Optional[pd.D
     for name, _ in PERIODS:
         total[name] = float(df[name].sum())
     return pd.concat([df, pd.DataFrame([total])], ignore_index=True)
+
+
+def machine_comparison(losses: pd.DataFrame, data: ShiftData, machines: pd.DataFrame) -> Optional[pd.DataFrame]:
+    """Сравнение станков: изделие, гнёзда, идеальный цикл, способ подключения и средние показатели OEE.
+
+    Показатели усредняются по сменам с данными (связь была); источник: таблицы shift_results (готовые расчёты)
+    и shifts (изделие, гнёзда, цикл). Станки отличаются изделием и способом подключения, поэтому
+    сравниваются безразмерные доли (доступность, производительность, качество, OEE), а не штуки.
+    """
+    if losses.empty:
+        return None
+    shifts = data["shifts"]
+    iface = machines.set_index("machine_id")["interface"] if "interface" in machines else pd.Series(dtype=str)
+    rows = []
+    for m, g in losses.groupby("machine_id", sort=True):
+        ok = g[g["complete"]]
+        sh = shifts[shifts["machine_id"] == m].iloc[0]
+        avg = lambda col: float(ok[col].mean()) if len(ok) and ok[col].notna().any() else None   # noqa: E731
+        rows.append({"Станок": m, "Изделие": str(sh.get("product", "")), "Гнёзд": int(sh["active_cavities"]),
+                     "Идеальный цикл, с": float(sh["ideal_cycle_s"]),
+                     "Подключение": (iface.get(m, "") or "не указано"), "Смен": len(g),
+                     "Смен без связи": int((~g["complete"]).sum()), "Доступность": avg("availability"),
+                     "Производительность": avg("performance"), "Качество": avg("quality_rate"), "OEE": avg("oee")})
+    return pd.DataFrame(rows)

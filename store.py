@@ -59,7 +59,7 @@ def init_store() -> None:
             uploaded_by TEXT DEFAULT '', created_ts TEXT, updated_ts TEXT);
         CREATE TABLE IF NOT EXISTS machines(
             machine_id TEXT PRIMARY KEY, product TEXT DEFAULT '', unit_price REAL, shifts_per_day REAL,
-            days_per_week REAL, updated_by TEXT DEFAULT '', updated_ts TEXT);
+            days_per_week REAL, updated_by TEXT DEFAULT '', updated_ts TEXT, interface TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS decisions(
             dataset_id TEXT NOT NULL DEFAULT '', machine_id TEXT NOT NULL, shift_id TEXT NOT NULL,
             stop_id TEXT NOT NULL, category TEXT NOT NULL, ai_category TEXT, status TEXT, detail TEXT DEFAULT '',
@@ -70,10 +70,13 @@ def init_store() -> None:
         CREATE TABLE IF NOT EXISTS shift_results(
             dataset_id TEXT NOT NULL, machine_id TEXT NOT NULL, shift_id TEXT NOT NULL, product TEXT, start TEXT,
             oee REAL, complete INTEGER, pcs_stops REAL, pcs_speed REAL, pcs_quality REAL, good REAL, target REAL,
-            computed_ts TEXT, PRIMARY KEY(dataset_id, machine_id, shift_id));
+            computed_ts TEXT, availability REAL, performance REAL, quality_rate REAL, PRIMARY KEY(dataset_id, machine_id, shift_id));
         -- Service marks (e.g. when the last automatic purge ran).
         CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT);
         """)
+        # База, созданная старой версией: добавляем новые столбцы (данные не теряются).
+        _ensure_columns(c, "shift_results", ["availability", "performance", "quality_rate"])
+        _ensure_columns(c, "machines", ["interface"])
         c.commit()
     _INITED.add(key)
 
@@ -208,7 +211,7 @@ def delete_dataset(dataset_id: str) -> None:
 
 # ------------------------------------------------------------------ готовые результаты расчёта
 RESULT_COLUMNS = ["machine_id", "shift_id", "product", "start", "oee", "complete", "stops", "speed", "quality",
-                  "good", "target"]
+                  "good", "target", "availability", "performance", "quality_rate"]
 
 
 def _save_results(c, dataset_id: str, losses: pd.DataFrame, pairs) -> None:
@@ -221,9 +224,11 @@ def _save_results(c, dataset_id: str, losses: pd.DataFrame, pairs) -> None:
         f = lambda v: None if pd.isna(v) else float(v)          # noqa: E731  (None вместо NaN)
         rows.append((dataset_id, r.machine_id, r.shift_id, r.product,
                      r.start.isoformat() if pd.notna(r.start) else None, f(r.oee), int(bool(r.complete)),
-                     f(r.stops), f(r.speed), f(r.quality), f(r.good), f(r.target), now))
+                     f(r.stops), f(r.speed), f(r.quality), f(r.good), f(r.target), now,
+                     f(r.availability), f(r.performance), f(r.quality_rate)))
     c.executemany("INSERT OR REPLACE INTO shift_results(dataset_id,machine_id,shift_id,product,start,oee,complete,"
-                  "pcs_stops,pcs_speed,pcs_quality,good,target,computed_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                  "pcs_stops,pcs_speed,pcs_quality,good,target,computed_ts,availability,performance,quality_rate) "
+                  "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
 
 def load_results(dataset_id: str) -> pd.DataFrame:
@@ -235,10 +240,12 @@ def load_results(dataset_id: str) -> pd.DataFrame:
         with closing(_conn()) as c:
             return pd.read_sql_query(
                 "SELECT machine_id, shift_id, product, start, oee, complete, pcs_stops AS stops, pcs_speed AS speed, "
-                "pcs_quality AS quality, good, target FROM shift_results WHERE dataset_id=? ORDER BY start",
+                "pcs_quality AS quality, good, target, availability, performance, quality_rate "
+                "FROM shift_results WHERE dataset_id=? ORDER BY start",
                 c, params=(dataset_id,))
     df = _read()
-    if df.empty:
+    # пусто, либо результаты посчитаны старой версией (нет доли доступности у полных смен): считаем заново
+    if df.empty or (df["complete"].astype(bool) & df["availability"].isna()).any():
         data = load_dataset(dataset_id)
         shifts = data["shifts"]
         with closing(_conn()) as c:
@@ -382,7 +389,8 @@ def list_machines() -> pd.DataFrame:
     with closing(_conn()) as c:
         rows = c.execute("SELECT * FROM machines ORDER BY machine_id").fetchall()
     df = pd.DataFrame([dict(r) for r in rows], columns=["machine_id", "product", "unit_price", "shifts_per_day",
-                                                         "days_per_week", "updated_by", "updated_ts"])
+                                                         "days_per_week", "updated_by", "updated_ts", "interface"])
+    df["interface"] = df["interface"].fillna("")
     df["is_default"] = df["updated_by"].fillna("") == ""
     df["unit_price"] = df["unit_price"].fillna(DEFAULT_PRICE)
     df["shifts_per_day"] = df["shifts_per_day"].fillna(DEFAULT_SHIFTS_PER_DAY)
@@ -400,7 +408,8 @@ def get_machine(machine_id: str) -> dict:
 
 
 def save_machine(machine_id: str, unit_price: float, shifts_per_day: float, days_per_week: float,
-                 by: str = "") -> None:
+                 by: str = "", interface: Optional[str] = None) -> None:
+    """interface — как станок подключён к системе (OPC UA, EUROMAP 77, файл CSV…); None — не менять."""
     if unit_price < 0:
         raise StoreError("Цена изделия не может быть отрицательной.")
     if not 1 <= shifts_per_day <= 4:
@@ -413,4 +422,6 @@ def save_machine(machine_id: str, unit_price: float, shifts_per_day: float, days
                   "shifts_per_day=excluded.shifts_per_day, days_per_week=excluded.days_per_week, "
                   "updated_by=excluded.updated_by, updated_ts=excluded.updated_ts",
                   (machine_id, float(unit_price), float(shifts_per_day), float(days_per_week), by or "user", auth.now_iso()))
+        if interface is not None:
+            c.execute("UPDATE machines SET interface=? WHERE machine_id=?", (interface.strip()[:60], machine_id))
         c.commit()

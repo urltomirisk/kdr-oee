@@ -150,6 +150,24 @@ def oee_compare_chart(table, theme: str = "light") -> go.Figure:
     return fig
 
 
+def machine_compare_chart(table, theme: str = "light") -> go.Figure:
+    """Сравнение станков: доступность, производительность, качество и OEE (доли 0..1) столбцами по станкам."""
+    p = pal(theme)
+    colors = [p["accent"], p["cat"][CAT_CHANGEOVER], p["cat"][CAT_MATERIAL], p["cat"][CAT_BREAKDOWN]]
+    parts = ["Доступность", "Производительность", "Качество", "OEE"]
+    fig = go.Figure()
+    for i, (_, r) in enumerate(table.iterrows()):
+        vals = [None if r[k] is None or r[k] != r[k] else r[k] * 100 for k in parts]
+        fig.add_trace(go.Bar(
+            name=str(r["Станок"]), x=parts, y=vals, marker=dict(color=colors[i % len(colors)]),
+            text=["" if v is None else f"{v:.1f}".replace(".", ",") + " %" for v in vals], textposition="outside",
+            hovertemplate="%{x}: %{y:.1f} %<extra>" + str(r["Станок"]) + "</extra>"))
+    _base(fig, p, 340, barmode="group", margin=dict(l=4, r=4, t=24, b=8),
+          yaxis=dict(title="%", range=[0, 112], gridcolor=p["grid"], fixedrange=True), xaxis=dict(fixedrange=True),
+          legend=dict(orientation="h", y=1.12))
+    return fig
+
+
 def cycle_chart(cycles, ideal_cycle_s: float, t0=None, t1=None, slow_factor: float = 1.10,
                 series=None, theme: str = "light") -> go.Figure:
     """Длительность каждого цикла: норма — серые точки, замедленные — оранжевые.

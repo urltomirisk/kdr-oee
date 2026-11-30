@@ -23,10 +23,11 @@ import schedule as sched
 from auth import (AuthError, DEMO_USERS, ROLES, can, create_user, authenticate, init_db, list_audit,
                   list_users, log_action, reset_password, role_title, set_role, short_name)
 from assistant import SUGGESTIONS, Facts, answer
-from charts import (CHART_CONFIG, cycle_chart, fleet_chart, loss_waterfall, money_chart, oee_compare_chart, reasons_chart,
+from charts import (CHART_CONFIG, cycle_chart, fleet_chart, machine_compare_chart, loss_waterfall, money_chart, oee_compare_chart, reasons_chart,
                     timeline_figure)
 from config import CATEGORIES, CAT_CLARIFY, CAT_OTHER, DATA_DIR
 import fleet as fleet_mod
+from conflicts import conflict_log
 import store
 from data_loader import DataLoadError, get_shift_row
 from decisions import (load_decisions, migrate_json, minutes_by_reason, reset_decisions,
@@ -724,6 +725,20 @@ def tab_report() -> None:
         head("Остановки смены", "Причина, уточнение и автор записи по каждой остановке.")
         st.dataframe(stops_export(resolved), hide_index=True)
 
+    # Сравнение станков. Станки делают разные изделия и подключаются по-разному, поэтому сравниваем безразмерные доли.
+    # Источник: готовые расчёты смен (shift_results: доступность, производительность, качество, OEE) и shifts
+    # (изделие, гнёзда, идеальный цикл), средние по сменам с данными; способ подключения хранится в machines.interface.
+    mc = fleet_mod.machine_comparison(cached_fleet(ds_id, store.dataset_version(ds_id)), data, store.list_machines())
+    if mc is not None and len(mc) > 1:
+        with box("machines_cmp"):
+            head("Сравнение станков",
+                 "Станки делают разные изделия и подключены по-разному, поэтому сравниваются доли: доступность, "
+                 "производительность, качество и OEE (среднее по сменам, где была связь).")
+            show = mc.copy()
+            for col in ("Доступность", "Производительность", "Качество", "OEE"):
+                show[col] = show[col].map(lambda v: "нет данных" if v is None or v != v else fmt_pct(v))
+            st.dataframe(show, hide_index=True)
+            chart(machine_compare_chart(mc, theme=THEME), key="cmp_machines")
     rows = []
     for m, s_id in pairs:
         try:
@@ -769,7 +784,7 @@ def tab_forecast() -> None:
         with st.form("machines_form"):
             vals = {}
             for r in mach.itertuples():
-                c0, c1, c2, c3 = st.columns([2, 2, 2, 2])
+                c0, c1, c2, c3, c4 = st.columns([2, 2, 2, 2, 2])
                 prod = f" · {r.product}" if r.product else ""
                 c0.markdown(f"**{r.machine_id}**{prod}" + ("" if not r.is_default else "<br><span class='hint'>цена по умолчанию (пример)</span>"),
                             unsafe_allow_html=True)
@@ -780,12 +795,16 @@ def tab_forecast() -> None:
                 dpw = c3.number_input("Рабочих дней в неделю", min_value=1.0, max_value=7.0,
                                       value=float(r.days_per_week), step=1.0, key=f"md_{r.machine_id}",
                                       disabled=not editable)
-                vals[r.machine_id] = (price, spd, dpw)
+                known = ["не указано", "OPC UA", "EUROMAP 77", "Modbus TCP", "Файлы CSV", "Другое"]
+                cur = r.interface if r.interface in known else ("Другое" if r.interface else "не указано")
+                link = c4.selectbox("Подключение", known, index=known.index(cur), key=f"mi_{r.machine_id}",
+                                    disabled=not editable, help="Как станок передаёт данные в систему.")
+                vals[r.machine_id] = (price, spd, dpw, "" if link == "не указано" else link)
             if editable:
                 if st.form_submit_button("Сохранить настройки", icon=":material/save:"):
                     try:
-                        for m, (p_, s_, d_) in vals.items():
-                            store.save_machine(m, p_, s_, d_, by=user["username"])
+                        for m, (p_, s_, d_, i_) in vals.items():
+                            store.save_machine(m, p_, s_, d_, by=user["username"], interface=i_)
                         log_action(user, "machine_saved", details={"info": ", ".join(vals)})
                     except store.StoreError as exc:
                         st.error(str(exc))
@@ -933,6 +952,25 @@ def tab_audit() -> None:
         st.download_button("Скачать журнал (CSV)", icon=":material/download:",
                            data=df.to_csv(index=False).encode("utf-8-sig"), file_name="zhurnal_pravok.csv",
                            mime="text/csv")
+    # Журнал расхождений: остановки, где станок и мастер противоречат друг другу, причина нигде не названа или мастер
+    # исправил подсказку ИИ. Строится из остановок (hist_states/messages/notes) и выбора человека (decisions: кто и когда).
+    with box("conflicts"):
+        head("Расхождения станка и мастера",
+             "Здесь собраны остановки, где записи станка и мастера противоречат друг другу, причина нигде не названа "
+             "или мастер исправил подсказку ИИ. «Открыто» — причину ещё никто не подтвердил, «Решено» — видно, кто и когда.")
+        cdf = conflict_log(data, ds_id, mode=mode_override, machine=machine if only_shift else None,
+                           shift=shift if only_shift else None)
+        if cdf.empty:
+            st.info("Расхождений нет.")
+        else:
+            n_open = int((cdf["Статус"] == "Открыто").sum())
+            k = st.columns(2)
+            card(k[0], "Открытых расхождений", fmt_int(n_open), tone="bad" if n_open else "good", icon="alert")
+            card(k[1], "Решено", fmt_int(len(cdf) - n_open), icon="check")
+            st.dataframe(cdf, hide_index=True)
+            st.download_button("Скачать расхождения (CSV)", icon=":material/download:",
+                               data=cdf.to_csv(index=False).encode("utf-8-sig"), file_name="rashozhdeniya.csv",
+                               mime="text/csv", key="dl_conflicts")
 
 
 # ================================================================== вкладка: пользователи
