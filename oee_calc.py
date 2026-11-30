@@ -114,6 +114,9 @@ def compute_shift_oee(data: ShiftData, machine_id: str, shift_id: str,
         raise DataLoadError(f"Для смены {shift_id} нет записей в states.csv.")
 
     t0, t1 = row["start"], row["end"]
+    if not ((states["start"] < t1) & (states["end"] > t0)).any():
+        raise DataLoadError(f"Для смены {shift_id} в states.csv нет записей внутри времени смены "
+                            f"({t0:%d.%m.%Y %H:%M}-{t1:%H:%M}): проверьте даты и часовой пояс (+05:00).")
     planned_s = float(row["planned_seconds"])
     if planned_s <= 0:
         raise DataLoadError("planned_seconds должен быть больше нуля.")

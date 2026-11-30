@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import io
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -95,6 +96,38 @@ class ShiftData:
                                      else ["machine_id", "shift_id", "start"]]
 
 
+_TZ_TAIL = r"\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?\s*(?:Z|[+-]\d{2}(?::?\d{2})?)$"
+
+
+def _read_csv_any(path: Path) -> pd.DataFrame:
+    """Читает CSV: кодировка UTF-8 (с BOM или без) или Windows-1251, разделитель запятая, точка с запятой или табуляция.
+
+    Русский Excel сохраняет CSV с «;» и в Windows-1251, поэтому оба варианта допустимы."""
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1251")
+    head = text.lstrip("\ufeff").splitlines()[0] if text.strip() else ""
+    sep = max([",", ";", "\t"], key=head.count)
+    return pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False)
+
+
+def _parse_time(values: pd.Series) -> pd.Series:
+    """Время в UTC. Принимает ISO со смещением (основной формат), без смещения (считается местным, +05:00)
+    и формат дд.мм.гггг чч:мм:сс (день идёт первым)."""
+    s = values.astype(str).str.strip()
+    dayfirst = bool(len(s) and s.str.match(r"^\d{1,2}\.\d{1,2}\.\d{4}").mean() > 0.5)
+    has_tz = s.str.contains(_TZ_TAIL, regex=True)
+    out = pd.Series(pd.NaT, index=s.index, dtype="datetime64[ns, UTC]")
+    if has_tz.any():
+        out.loc[has_tz] = pd.to_datetime(s[has_tz], utc=True, errors="coerce", format="mixed", dayfirst=dayfirst)
+    if (~has_tz).any():
+        naive = pd.to_datetime(s[~has_tz], errors="coerce", format="mixed", dayfirst=dayfirst)
+        out.loc[~has_tz] = naive.dt.tz_localize(LOCAL_TZ, ambiguous="NaT", nonexistent="NaT").dt.tz_convert("UTC")
+    return out
+
+
 def _empty(spec: TableSpec) -> pd.DataFrame:
     return pd.DataFrame(columns=spec.required)
 
@@ -113,16 +146,11 @@ def _read_table(path: Path, name: str, spec: TableSpec, warnings: List[str]) -> 
         return fail(f"Не найден файл {path.name}.")
 
     try:
-        df = pd.read_csv(path, encoding="utf-8-sig", sep=",", dtype=str,
-                         keep_default_na=False)
+        df = _read_csv_any(path)
     except pd.errors.EmptyDataError:
         return fail(f"Файл {path.name} пустой.")
     except UnicodeDecodeError:
-        try:  # запасной вариант для файлов, пересохранённых в Excel
-            df = pd.read_csv(path, encoding="cp1251", sep=",", dtype=str,
-                             keep_default_na=False)
-        except Exception as exc:  # noqa: BLE001
-            return fail(f"Не удалось прочитать {path.name}: неизвестная кодировка ({exc}).")
+        return fail(f"Не удалось прочитать {path.name}: неизвестная кодировка (нужна UTF-8 или Windows-1251).")
     except Exception as exc:  # noqa: BLE001
         return fail(f"Не удалось прочитать {path.name}: {exc}.")
 
@@ -135,9 +163,17 @@ def _read_table(path: Path, name: str, spec: TableSpec, warnings: List[str]) -> 
     for col in ("machine_id", "shift_id"):
         df[col] = df[col].str.strip()
 
+    # --- повторы: одинаковые строки, а для смен ещё и одинаковая пара (станок, смена) ---
+    before = len(df)
+    df = df.drop_duplicates()
+    if name == "shifts":
+        df = df.drop_duplicates(subset=KEYS, keep="first")
+    if len(df) < before:
+        warnings.append(f"{path.name}: {before - len(df)} повторяющихся строк пропущено.")
+
     # --- время ---
     for col in spec.datetime_cols:
-        parsed = pd.to_datetime(df[col], utc=True, errors="coerce")
+        parsed = _parse_time(df[col])
         bad = int(parsed.isna().sum())
         if bad:
             warnings.append(f"{path.name}: {bad} строк с нечитаемым временем в «{col}» пропущено.")

@@ -1,0 +1,27 @@
+# Приложение:               docker compose up --build
+# Приложение + приём данных: docker compose --profile ingest up --build   (нужен KDR_INGEST_KEY в файле .env)
+# База и обученная модель хранятся в папке app_data рядом с проектом и не пропадают при перезапуске.
+services:
+  app:
+    build: .
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./app_data:/app/app_data
+    env_file:
+      - path: .env
+        required: false
+    restart: unless-stopped
+
+  ingest:
+    build: .
+    profiles: ["ingest"]
+    command: ["python", "ingest_api.py", "--host", "0.0.0.0", "--port", "8502"]
+    ports:
+      - "8502:8502"
+    volumes:
+      - ./app_data:/app/app_data
+    env_file:
+      - path: .env
+        required: false
+    restart: unless-stopped

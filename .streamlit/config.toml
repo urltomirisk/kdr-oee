@@ -1,14 +1,12 @@
 # Светлая и тёмная темы. Streamlit берёт тему из системы; вручную переключается
 # в меню приложения (три точки справа вверху → Settings → Theme).
 [theme.light]
-base = "light"
 primaryColor = "#2f6fdb"
 backgroundColor = "#ffffff"
 secondaryBackgroundColor = "#f3f5f8"
 textColor = "#1b2230"
 
 [theme.dark]
-base = "dark"
 primaryColor = "#6ea1f5"
 backgroundColor = "#0f1218"
 secondaryBackgroundColor = "#151a22"
