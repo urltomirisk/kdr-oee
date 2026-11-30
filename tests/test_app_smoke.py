@@ -18,7 +18,13 @@ MASTER = {"username": "master", "full_name": "Иванов Александр", 
 
 @pytest.fixture(autouse=True)
 def _db(tmp_path, monkeypatch):
+    import streamlit as st
+    import store
     monkeypatch.setenv("KDR_DB_PATH", str(tmp_path / "app.db"))
+    # у каждого теста своя база: сбрасываем кэши Streamlit и список уже созданных баз (иначе таблиц в новой базе нет)
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    store._INITED.clear()
 
 
 def _run(user=MASTER):
@@ -39,9 +45,10 @@ def test_app_starts_and_shows_76_percent(monkeypatch):
     monkeypatch.setenv("AI_MODE", "mock")
     at = _run()
     assert not at.exception, [e.value for e in at.exception]
-    values = [m.value for m in at.metric]
-    assert any("76,0" in v for v in values), values          # OEE
-    assert any("1 368" in v for v in values), values    # принято годных
+    # показатели выводятся карточками (html в markdown); неразрывные пробелы приводим к обычным
+    values = [m.value.replace("\xa0", " ").replace("\u202f", " ") for m in at.markdown]
+    assert any("76,0 %" in v for v in values), "OEE 76,0 % не найден на экране"
+    assert any("1 368" in v for v in values), "принято годных 1 368 не найдено на экране"
 
 
 def test_accept_ai_suggestions_saves_decisions(monkeypatch):
@@ -82,7 +89,7 @@ def test_operator_has_no_bulk_accept_and_no_report(monkeypatch):
     at = _run(user=op)
     assert not at.exception, [e.value for e in at.exception]
     assert not [b for b in at.button if "Принять все" in b.label]
-    assert [t.label for t in at.tabs] == ["Смена", "Помощник", "Онлайн"]
+    assert [t.label for t in at.tabs] == ["Смена", "Помощник", "Онлайн", "Кабинет"]
 
 
 def test_manager_is_read_only(monkeypatch):

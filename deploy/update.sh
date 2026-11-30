@@ -5,6 +5,8 @@
 set -e
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_USER="${SUDO_USER:-ubuntu}"
+# Права: папка и окружение должны принадлежать пользователю приложения (иначе pip не сможет обновить пакеты)
+chown -R "$APP_USER":"$APP_USER" "$APP_DIR"
 sudo -u "$APP_USER" "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt" -q
 
 # Ключ доступа для приёма данных по сети (создаётся один раз, лежит в .env, в репозиторий не попадает)
