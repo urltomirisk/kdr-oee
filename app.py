@@ -50,7 +50,8 @@ inject_css(THEME)
 init_db()
 sched.init_schedule()
 
-DATASET_LABELS = {"basic": "Базовый набор (смена S01)", "unseen": "Дополнительные смены (S11, S12)"}
+DATASET_LABELS = {"basic": "Базовый набор (смена S01)", "unseen": "Дополнительные смены (S11, S12)",
+                  "demo": "Демо с известными ответами (3 смены)"}
 SPEEDS = [30, 60, 120, 300, 600]
 STATUS_BADGE = {"confirmed": "подтверждено", "corrected": "выбрано вручную",
                 "ai": "предложено ИИ", "clarify": "нужно решение"}
@@ -738,6 +739,10 @@ def tab_report() -> None:
             for col in ("Доступность", "Производительность", "Качество", "OEE"):
                 show[col] = show[col].map(lambda v: "нет данных" if v is None or v != v else fmt_pct(v))
             st.dataframe(show, hide_index=True)
+            no_data = [str(m) for m in mc.loc[mc["OEE"].isna(), "Станок"]]
+            if no_data:
+                st.caption("Нет смен с полной связью по станкам: " + ", ".join(no_data)
+                           + ". Доступность, производительность и OEE по ним не считаются.")
             chart(machine_compare_chart(mc, theme=THEME), key="cmp_machines")
     rows = []
     for m, s_id in pairs:

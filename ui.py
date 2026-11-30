@@ -101,7 +101,7 @@ div[class*="st-key-card_"]{background:var(--kd-card);border:1px solid var(--kd-l
       flex:0 0 auto;background:rgba(123,135,153,.16);color:var(--kd-info)}
 .chip.bad{background:rgba(229,72,77,.15);color:var(--kd-bad)}.chip.warn{background:rgba(224,144,42,.16);color:var(--kd-warn)}
 .chip.good{background:rgba(47,163,107,.16);color:var(--kd-good)}
-.kpi .v{font-size:2rem;font-weight:800;line-height:1.1;margin-top:10px;letter-spacing:-.02em;white-space:nowrap}
+.kpi .v{font-size:clamp(1.05rem,.6rem + 1.4vw,2rem);font-weight:800;line-height:1.1;margin-top:10px;letter-spacing:-.02em;white-space:normal;overflow-wrap:anywhere}
 .kpi .s{font-size:.78rem;opacity:.65;margin-top:6px;line-height:1.35;min-height:2.7em}
 .kpi .bar{height:5px;background:var(--kd-track);border-radius:3px;margin-top:auto;position:relative}
 .kpi .bar.ph{visibility:hidden}
@@ -130,7 +130,7 @@ button[data-baseweb="tab"]{font-weight:600}
 @media (max-width:640px){
   .block-container{padding:4.2rem .8rem 3rem}
   h1{font-size:1.4rem}
-  .kpi{padding:12px 14px;min-height:0} .kpi .v{font-size:1.55rem} .kpi .s{min-height:0}
+  .kpi{padding:12px 14px;min-height:0} .kpi .v{font-size:clamp(1.05rem,1.55rem,1.55rem)} .kpi .s{min-height:0}
   div[class*="st-key-card_"]{padding:14px 14px 10px}
   button[data-baseweb="tab"]{padding:8px 10px;font-size:14px}
 }

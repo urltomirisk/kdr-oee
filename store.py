@@ -377,6 +377,9 @@ def ensure_builtin(root: Path, labels: Optional[Dict[str, str]] = None) -> None:
         have = {r["id"] for r in c.execute("SELECT id FROM datasets")}
     for name, folder in discover_datasets(root).items():
         if name in have:
+            if name in labels:                       # встроенный набор, у которого название ещё равно имени папки
+                with closing(_conn()) as c, c:
+                    c.execute("UPDATE datasets SET title=? WHERE id=? AND builtin=1 AND title=id", (labels[name], name))
             continue
         try:
             import_folder(folder, name, labels.get(name, name), by="system", builtin=True)

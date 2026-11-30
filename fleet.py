@@ -93,5 +93,5 @@ def machine_comparison(losses: pd.DataFrame, data: ShiftData, machines: pd.DataF
                      "Идеальный цикл, с": float(sh["ideal_cycle_s"]),
                      "Подключение": (iface.get(m, "") or "не указано"), "Смен": len(g),
                      "Смен без связи": int((~g["complete"]).sum()), "Доступность": avg("availability"),
-                     "Производительность": avg("performance"), "Качество": avg("quality_rate"), "OEE": avg("oee")})
+                     "Производительность": avg("performance"), "Качество": (float(g["quality_rate"].mean()) if g["quality_rate"].notna().any() else None), "OEE": avg("oee")})
     return pd.DataFrame(rows)
